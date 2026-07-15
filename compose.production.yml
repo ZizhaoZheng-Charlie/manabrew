@@ -117,6 +117,69 @@ services:
       - manabrew-server
     restart: unless-stopped
 
+  # Diana's four-seat Commander pod (one human, one Diana LLM strategist seat,
+  # two enhanced-forge seats). Opt-in via `docker compose --profile diana-pod up`.
+  # Room slug is `diana-pod`, hidden from the public lobby. Every Forge seat
+  # runs the ENHANCED_COMMANDER controller with a strict decision budget and
+  # native-Forge fallback so the game cannot deadlock on AI failure. Diana's
+  # strategist chain is separated into its own service so credentials stay
+  # server-side and provider outages fall back to the deterministic path
+  # inside the node without leaking hidden zones.
+  diana-pod-node:
+    profiles:
+      - diana-pod
+    image: ghcr.io/witchesofthehill/manabrew-node:${MANABREW_IMAGE_TAG:-latest}
+    environment:
+      SELF_HOSTED_NODE_RELAY_URL: "ws://manabrew-server:9443"
+      SELF_HOSTED_NODE_SERVER_KEY: "${MANABREW_SERVER_KEY:?MANABREW_SERVER_KEY is required}"
+      SELF_HOSTED_NODE_FORMAT: "commander"
+      SELF_HOSTED_NODE_MAX_PLAYERS: "4"
+      SELF_HOSTED_NODE_ROOM_SLUG: "diana-pod"
+      SELF_HOSTED_NODE_ROOM_HIDDEN: "true"
+      SELF_HOSTED_NODE_SEATS: "human,remote-strategist,enhanced-forge,enhanced-forge"
+      SELF_HOSTED_NODE_STRATEGIST_URL: "http://diana-strategist:8080"
+      SELF_HOSTED_NODE_STRATEGIST_TIMEOUT_MS: "${DIANA_STRATEGIST_TIMEOUT_MS:-2000}"
+      SELF_HOSTED_NODE_STRATEGIST_HARD_TIMEOUT_MS: "${DIANA_STRATEGIST_HARD_TIMEOUT_MS:-5000}"
+      SELF_HOSTED_NODE_FORGE_CONTROLLER: "enhanced-commander"
+      SELF_HOSTED_NODE_FORGE_BUDGET_MS: "${DIANA_POD_FORGE_BUDGET_MS:-1500}"
+      SELF_HOSTED_NODE_FORGE_HARD_TIMEOUT_MS: "${DIANA_POD_FORGE_HARD_TIMEOUT_MS:-5000}"
+      SELF_HOSTED_NODE_BRACKET: "${DIANA_POD_BRACKET:-3}"
+      SELF_HOSTED_NODE_METRICS_PUSH_URL: "${SELF_HOSTED_NODE_METRICS_PUSH_URL:-}"
+      RUST_LOG: "self_hosted_node=info,manabot=info,forge_harness=info"
+    depends_on:
+      - manabrew-server
+      - diana-strategist
+    restart: unless-stopped
+    mem_limit: 2g
+    cpus: 2
+
+  diana-strategist:
+    profiles:
+      - diana-pod
+    image: ghcr.io/witchesofthehill/diana-strategist:${MANABREW_IMAGE_TAG:-latest}
+    environment:
+      DIANA_STRATEGIST_HOST: "0.0.0.0"
+      DIANA_STRATEGIST_PORT: "8080"
+      DIANA_STRATEGIST_PROVIDER: "${DIANA_STRATEGIST_PROVIDER:-deterministic}"
+      DIANA_STRATEGIST_MODEL: "${DIANA_STRATEGIST_MODEL:-}"
+      DIANA_STRATEGIST_ENDPOINT: "${DIANA_STRATEGIST_ENDPOINT:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      DIANA_STRATEGIST_API_KEY: "${DIANA_STRATEGIST_API_KEY:-}"
+      DIANA_STRATEGIST_TIMEOUT_MS: "${DIANA_STRATEGIST_TIMEOUT_MS:-2000}"
+      DIANA_STRATEGIST_MAX_RETRIES: "${DIANA_STRATEGIST_MAX_RETRIES:-1}"
+      RUST_LOG: "diana_strategist=info"
+    expose:
+      - "8080"
+    restart: unless-stopped
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
   # ── Observability stack — opt-in via COMPOSE_PROFILES=observability ──
   # (images pulled, never built; config under ops/observability/)
   prometheus:

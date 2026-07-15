@@ -1,7 +1,7 @@
 [submodule "forge"]
 	path = forge
-	url = https://github.com/witchesofthehill/forge.git
-	branch = manabrew
+	url = https://github.com/ZizhaoZheng-Charlie/forge.git
+	branch = diana-online-commander
 [submodule "ironsmith"]
 	path = ironsmith
 	url = https://github.com/Chiplis/ironsmith.git
