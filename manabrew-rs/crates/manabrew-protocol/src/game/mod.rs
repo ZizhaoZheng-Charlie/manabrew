@@ -48,6 +48,57 @@ impl GameViewDto {
                     .chain(p.command_zone.iter())
             }))
     }
+
+    /// Returns a per-seat projection of this game view. Opponents' hidden zones
+    /// (hand, hidden exile) have their card identities scrubbed while their
+    /// counts remain authoritative. Public zones (battlefield, graveyard,
+    /// command, revealed exile) are preserved.
+    ///
+    /// The `viewer_id` seat's own hidden zones are preserved unchanged. If the
+    /// `viewer_id` is empty or does not match any seat, every hand is redacted
+    /// (safe default for spectator broadcasts).
+    ///
+    /// This is the one visibility contract the relay, harness, snapshot
+    /// extractor, and AI strategist services all share; every callsite that
+    /// prepares a payload for a specific seat must run it through this
+    /// projection before publishing.
+    pub fn project_for_seat(mut self, viewer_id: &str) -> Self {
+        for p in self.players.iter_mut() {
+            // Ensure hand_count is authoritative even before projection.
+            if p.hand_count == 0 && !p.hand.is_empty() {
+                p.hand_count = p.hand.len();
+            }
+            if p.id != viewer_id {
+                p.hand = Vec::new();
+                // Face-down or hidden exile cards belong to their owner; strip
+                // only face-down entries by clearing identity while retaining
+                // the presence via hidden_exile_count.
+                let mut visible_exile = Vec::with_capacity(p.exile.len());
+                let mut hidden = 0usize;
+                for card in p.exile.drain(..) {
+                    if card.is_face_down {
+                        hidden += 1;
+                    } else {
+                        visible_exile.push(card);
+                    }
+                }
+                p.hidden_exile_count = p.hidden_exile_count.saturating_add(hidden);
+                p.exile = visible_exile;
+            }
+        }
+        // Face-down stack objects are only readable to their controller (in v1
+        // we conservatively strip them for every other viewer).
+        self.stack.retain(|obj| {
+            !obj.identity.name.is_empty() || obj.controller_id == viewer_id
+        });
+        self
+    }
+
+    /// Returns a spectator-safe projection: every seat's hidden zones are
+    /// redacted. Suitable for spectator broadcasts and general log analytics.
+    pub fn project_for_spectator(self) -> Self {
+        self.project_for_seat("")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -82,7 +133,18 @@ pub struct PlayerDto {
     pub graveyard: Vec<CardDto>,
     pub exile: Vec<CardDto>,
     pub command_zone: Vec<CardDto>,
+    /// Authoritative hidden-zone count for the seat's library. Clients and AIs
+    /// use this even when they cannot see the identities of library cards.
     pub library_count: usize,
+    /// Authoritative hidden-zone count for the seat's hand. Redacted views
+    /// (see [`GameViewDto::project_for_seat`]) rely on this count remaining
+    /// truthful even when the `hand` vec is scrubbed.
+    #[serde(default)]
+    pub hand_count: usize,
+    /// Face-down or otherwise hidden exile cards known to be owned by this
+    /// seat but whose identities are not (yet) public. Counts only, no names.
+    #[serde(default)]
+    pub hidden_exile_count: usize,
     #[ts(type = "Record<string, number>")]
     pub mana_pool: HashMap<String, i32>,
     #[ts(type = "Record<string, number>")]
@@ -295,4 +357,90 @@ pub struct PlaymatSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub color: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seat(id: &str) -> PlayerDto {
+        PlayerDto {
+            id: id.into(),
+            name: id.into(),
+            status: PlayerStatus::Playing,
+            is_human: true,
+            life: 40,
+            poison: 0,
+            hand: vec![CardDto {
+                id: format!("{id}-h1"),
+                identity: CardIdentity {
+                    name: "SecretCard".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            graveyard: Vec::new(),
+            exile: vec![CardDto {
+                id: format!("{id}-e1"),
+                identity: CardIdentity {
+                    name: "FaceDownExile".into(),
+                    ..Default::default()
+                },
+                is_face_down: true,
+                ..Default::default()
+            }],
+            command_zone: Vec::new(),
+            library_count: 99,
+            hand_count: 1,
+            hidden_exile_count: 0,
+            mana_pool: Default::default(),
+            commander_damage: Default::default(),
+            energy_counters: 0,
+            radiation_counters: 0,
+            has_city_blessing: false,
+            ring_level: 0,
+            speed: 0,
+            experience_counters: 0,
+            ticket_counters: 0,
+        }
+    }
+
+    #[test]
+    fn projection_scrubs_opponent_hands_and_face_down_exile() {
+        let view = GameViewDto {
+            game_id: "g".into(),
+            turn: 1,
+            step: "main1".into(),
+            active_player_id: "a".into(),
+            priority_player_id: "a".into(),
+            players: vec![seat("a"), seat("b")],
+            ..Default::default()
+        };
+
+        let for_a = view.clone().project_for_seat("a");
+        assert_eq!(for_a.player("a").unwrap().hand.len(), 1, "own hand preserved");
+        assert_eq!(for_a.player("a").unwrap().hand_count, 1);
+        assert!(for_a.player("b").unwrap().hand.is_empty(), "opponent hand scrubbed");
+        assert_eq!(
+            for_a.player("b").unwrap().hand_count,
+            1,
+            "opponent hand count preserved"
+        );
+        assert!(
+            for_a.player("b").unwrap().exile.is_empty(),
+            "opponent face-down exile stripped"
+        );
+        assert_eq!(
+            for_a.player("b").unwrap().hidden_exile_count,
+            1,
+            "opponent face-down exile counted"
+        );
+
+        // Spectator projection redacts every seat.
+        let spectator = view.project_for_spectator();
+        assert!(spectator.player("a").unwrap().hand.is_empty());
+        assert!(spectator.player("b").unwrap().hand.is_empty());
+        assert_eq!(spectator.player("a").unwrap().hand_count, 1);
+        assert_eq!(spectator.player("b").unwrap().hand_count, 1);
+    }
 }

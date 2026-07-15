@@ -114,6 +114,30 @@ public final class ManaBrewInteractiveSession {
         return snapshotJson();
     }
 
+    /**
+     * Per-seat projection of the game state. Callers that publish state to a
+     * specific seat's client, AI, or Diana strategist must go through this
+     * method rather than {@link #getSnapshotJson()} so hidden zones remain
+     * private. The {@code seatIndex} is the same 0-based index Forge uses
+     * internally and the {@link forge.harness.host.SnapshotExtractor#playerIndex}
+     * would return.
+     */
+    public String getSnapshotJsonForSeat(final int seatIndex) {
+        requireAttached();
+        return InteractiveSnapshotExtractor.snapshotJson(game, castingAbility, sessionId, seatIndex);
+    }
+
+    /**
+     * Spectator-safe projection: every seat's hidden zones are redacted. Use
+     * for logs, spectator broadcasts, and analytics.
+     */
+    public String getSnapshotJsonForSpectator() {
+        requireAttached();
+        // Passing -1 as the viewer means no seat matches — the extractor will
+        // strip every hand and face-down exile.
+        return InteractiveSnapshotExtractor.snapshotJson(game, castingAbility, sessionId, -1);
+    }
+
     void beginCast(final SpellAbility sa) {
         this.castingAbility = sa;
     }

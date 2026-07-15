@@ -1,0 +1,27 @@
+[package]
+name = "diana-strategist"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "Diana's LLM strategist service for the diana-pod Commander seat"
+
+[[bin]]
+name = "diana-strategist"
+path = "src/main.rs"
+
+[dependencies]
+manabrew-protocol = { path = "../manabrew-protocol", version = "0.7.0" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
+axum = { version = "0.7", features = ["macros"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["trace"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "1"
+async-trait = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "test-util"] }

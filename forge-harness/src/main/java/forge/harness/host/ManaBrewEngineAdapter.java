@@ -9,7 +9,10 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import forge.ai.AIOption;
 import forge.ai.LobbyPlayerAi;
+import forge.ai.commander.CommanderArchetype;
+import forge.ai.commander.CommanderStrategyProfile;
 import forge.deck.CardPool;
 import forge.deck.Deck;
 import forge.deck.DeckSection;
@@ -86,11 +89,24 @@ public final class ManaBrewEngineAdapter {
             Deck deck = buildDeck(playerConfig);
             RegisteredPlayer registeredPlayer = RegisteredPlayer.forVariants(
                     playerCount, variants, deck, null, false, null, null);
-            if (playerConfig.isAi()) {
-                registeredPlayer.setPlayer(new LobbyPlayerAi(playerConfig.getName(), null));
-            } else {
-                registeredPlayer.setPlayer(new ManaBrewInteractiveLobbyPlayer(
-                        playerConfig.getName(), session));
+            switch (playerConfig.getSeatController()) {
+                case HUMAN:
+                case REMOTE_STRATEGIST:
+                    registeredPlayer.setPlayer(new ManaBrewInteractiveLobbyPlayer(
+                            playerConfig.getName(), session));
+                    break;
+                case ENHANCED_FORGE:
+                    LobbyPlayerAi enhanced = new LobbyPlayerAi(
+                            playerConfig.getName(), EnumSet.of(AIOption.ENHANCED_COMMANDER));
+                    enhanced.setCommanderStrategyProfile(playerConfig.getCommanderStrategyProfile());
+                    enhanced.setEnhancedBudget(request.getEnhancedSoftBudgetMs(),
+                            request.getEnhancedHardTimeoutMs());
+                    registeredPlayer.setPlayer(enhanced);
+                    break;
+                case NATIVE_AI:
+                default:
+                    registeredPlayer.setPlayer(new LobbyPlayerAi(playerConfig.getName(), null));
+                    break;
             }
             registeredPlayers.add(registeredPlayer);
         }
@@ -258,12 +274,94 @@ public final class ManaBrewEngineAdapter {
                         requiredString(cardObject, "name"),
                         optionalString(cardObject, "setCode")));
             }
-            boolean ai = playerObject.has("ai")
+            SeatController seatController;
+            if (playerObject.has("seatController")
+                    && !playerObject.get("seatController").isJsonNull()) {
+                seatController = parseSeatController(playerObject.get("seatController").getAsString());
+            } else if (playerObject.has("ai")
                     && !playerObject.get("ai").isJsonNull()
-                    && playerObject.get("ai").getAsBoolean();
-            players.add(new PlayerConfig(name, deck, commanderNames, ai));
+                    && playerObject.get("ai").getAsBoolean()) {
+                seatController = SeatController.NATIVE_AI;
+            } else {
+                seatController = SeatController.HUMAN;
+            }
+            CommanderStrategyProfile profile = null;
+            if (playerObject.has("commanderStrategyProfile")
+                    && playerObject.get("commanderStrategyProfile").isJsonObject()) {
+                profile = parseCommanderStrategyProfile(
+                        playerObject.getAsJsonObject("commanderStrategyProfile"));
+            }
+            players.add(new PlayerConfig(name, deck, commanderNames, seatController, profile));
         }
-        return new StartGameRequest(gameId, startingLife, seed, players);
+        long softBudget = root.has("enhancedSoftBudgetMs")
+                ? root.get("enhancedSoftBudgetMs").getAsLong() : 1500L;
+        long hardTimeout = root.has("enhancedHardTimeoutMs")
+                ? root.get("enhancedHardTimeoutMs").getAsLong() : 5000L;
+        return new StartGameRequest(gameId, startingLife, seed, players, softBudget, hardTimeout);
+    }
+
+    private static SeatController parseSeatController(final String raw) {
+        if (raw == null || raw.isBlank()) return SeatController.HUMAN;
+        switch (raw.toLowerCase(Locale.ROOT)) {
+            case "human":
+                return SeatController.HUMAN;
+            case "remote-strategist":
+            case "remotestrategist":
+            case "diana":
+                return SeatController.REMOTE_STRATEGIST;
+            case "enhanced-forge":
+            case "enhancedforge":
+            case "enhanced-commander":
+                return SeatController.ENHANCED_FORGE;
+            case "native-ai":
+            case "native":
+                return SeatController.NATIVE_AI;
+            default:
+                throw new IllegalArgumentException("unknown seat controller: " + raw);
+        }
+    }
+
+    private static CommanderStrategyProfile parseCommanderStrategyProfile(final JsonObject src) {
+        CommanderStrategyProfile.Builder b = CommanderStrategyProfile.builder()
+                .deckName(requiredString(src, "deckName"))
+                .commanderName(requiredString(src, "commanderName"))
+                .archetype(CommanderArchetype.valueOf(
+                        requiredString(src, "archetype").toUpperCase(Locale.ROOT)));
+        String partner = optionalString(src, "partnerCommanderName");
+        if (partner != null && !partner.isBlank()) {
+            b.partnerCommanderName(partner);
+        }
+        if (src.has("bracket") && !src.get("bracket").isJsonNull()) {
+            b.bracket(src.get("bracket").getAsInt());
+        }
+        if (src.has("roles") && src.get("roles").isJsonObject()) {
+            JsonObject roleMap = src.getAsJsonObject("roles");
+            for (Map.Entry<String, JsonElement> e : roleMap.entrySet()) {
+                JsonArray roleArr = e.getValue().getAsJsonArray();
+                java.util.List<forge.ai.commander.CommanderCardRole> parsed = new ArrayList<>();
+                for (JsonElement r : roleArr) {
+                    parsed.add(forge.ai.commander.CommanderCardRole.valueOf(
+                            r.getAsString().toUpperCase(Locale.ROOT)));
+                }
+                b.role(e.getKey(),
+                        parsed.toArray(new forge.ai.commander.CommanderCardRole[0]));
+            }
+        }
+        if (src.has("protectedPieces") && src.get("protectedPieces").isJsonArray()) {
+            for (JsonElement el : src.getAsJsonArray("protectedPieces")) {
+                b.protectedPiece(el.getAsString());
+            }
+        }
+        if (src.has("winLines") && src.get("winLines").isJsonArray()) {
+            for (JsonElement lineEl : src.getAsJsonArray("winLines")) {
+                Set<String> line = new HashSet<>();
+                for (JsonElement pieceEl : lineEl.getAsJsonArray()) {
+                    line.add(pieceEl.getAsString());
+                }
+                b.winLine(line);
+            }
+        }
+        return b.build();
     }
 
     private static String requiredString(final JsonObject object, final String key) {
@@ -286,12 +384,25 @@ public final class ManaBrewEngineAdapter {
         private final int startingLife;
         private final long seed;
         private final List<PlayerConfig> players;
+        private final long enhancedSoftBudgetMs;
+        private final long enhancedHardTimeoutMs;
 
         public StartGameRequest(
                 final String gameId,
                 final int startingLife,
                 final long seed,
                 final List<PlayerConfig> players
+        ) {
+            this(gameId, startingLife, seed, players, 1500L, 5000L);
+        }
+
+        public StartGameRequest(
+                final String gameId,
+                final int startingLife,
+                final long seed,
+                final List<PlayerConfig> players,
+                final long enhancedSoftBudgetMs,
+                final long enhancedHardTimeoutMs
         ) {
             if (gameId == null || gameId.isBlank()) {
                 throw new IllegalArgumentException("gameId is required");
@@ -303,36 +414,64 @@ public final class ManaBrewEngineAdapter {
             this.startingLife = startingLife;
             this.seed = seed;
             this.players = List.copyOf(players);
+            this.enhancedSoftBudgetMs = enhancedSoftBudgetMs;
+            this.enhancedHardTimeoutMs = enhancedHardTimeoutMs;
         }
 
-        public String getGameId() {
-            return gameId;
-        }
+        public String getGameId() { return gameId; }
+        public int getStartingLife() { return startingLife; }
+        public long getSeed() { return seed; }
+        public List<PlayerConfig> getPlayers() { return players; }
+        public long getEnhancedSoftBudgetMs() { return enhancedSoftBudgetMs; }
+        public long getEnhancedHardTimeoutMs() { return enhancedHardTimeoutMs; }
+    }
 
-        public int getStartingLife() {
-            return startingLife;
-        }
-
-        public long getSeed() {
-            return seed;
-        }
-
-        public List<PlayerConfig> getPlayers() {
-            return players;
-        }
+    /**
+     * Which controller drives a given Forge seat.
+     *
+     * <ul>
+     *   <li>{@link #HUMAN} — routed through {@link ManaBrewInteractiveLobbyPlayer}
+     *       so the corresponding web client submits actions.</li>
+     *   <li>{@link #REMOTE_STRATEGIST} — Diana's LLM strategist. Also routed as
+     *       an interactive seat; the Rust layer forwards prompts to the model
+     *       service and posts back the chosen action.</li>
+     *   <li>{@link #ENHANCED_FORGE} — local seat using the {@code
+     *       forge.ai.commander} enhancement layer with the supplied
+     *       {@link CommanderStrategyProfile}.</li>
+     *   <li>{@link #NATIVE_AI} — untouched Forge AI (baseline / fallback).</li>
+     * </ul>
+     */
+    public enum SeatController {
+        HUMAN,
+        REMOTE_STRATEGIST,
+        ENHANCED_FORGE,
+        NATIVE_AI
     }
 
     public static final class PlayerConfig {
         private final String name;
         private final List<CardIdentity> deck;
         private final List<String> commanderNames;
-        private final boolean ai;
+        private final SeatController seatController;
+        private final CommanderStrategyProfile commanderStrategyProfile;
 
         public PlayerConfig(
                 final String name,
                 final List<CardIdentity> deck,
                 final List<String> commanderNames,
                 final boolean ai
+        ) {
+            this(name, deck, commanderNames,
+                    ai ? SeatController.NATIVE_AI : SeatController.HUMAN,
+                    null);
+        }
+
+        public PlayerConfig(
+                final String name,
+                final List<CardIdentity> deck,
+                final List<String> commanderNames,
+                final SeatController seatController,
+                final CommanderStrategyProfile commanderStrategyProfile
         ) {
             if (name == null || name.isBlank()) {
                 throw new IllegalArgumentException("player name is required");
@@ -343,23 +482,20 @@ public final class ManaBrewEngineAdapter {
             this.name = name;
             this.deck = List.copyOf(deck);
             this.commanderNames = commanderNames == null ? List.of() : List.copyOf(commanderNames);
-            this.ai = ai;
+            this.seatController = seatController == null ? SeatController.HUMAN : seatController;
+            this.commanderStrategyProfile = commanderStrategyProfile;
         }
 
-        public String getName() {
-            return name;
-        }
+        public String getName() { return name; }
+        public List<CardIdentity> getDeck() { return deck; }
+        public List<String> getCommanderNames() { return commanderNames; }
+        public SeatController getSeatController() { return seatController; }
+        public CommanderStrategyProfile getCommanderStrategyProfile() { return commanderStrategyProfile; }
 
-        public List<CardIdentity> getDeck() {
-            return deck;
-        }
-
-        public List<String> getCommanderNames() {
-            return commanderNames;
-        }
-
+        /** Back-compat accessor for callers still expecting the boolean shape. */
         public boolean isAi() {
-            return ai;
+            return seatController == SeatController.NATIVE_AI
+                    || seatController == SeatController.ENHANCED_FORGE;
         }
     }
 

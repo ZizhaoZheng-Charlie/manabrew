@@ -7,6 +7,8 @@ import Game from "./Game";
 import { getPlatform } from "@/platform";
 import { isLiveEngineGameRouteState } from "@/game/engineGameLaunch";
 import { isHostedEngineAvailable } from "@/config/webRuntimeConfig";
+import { startDianaPod, type DianaSeatSpec } from "@/game/dianaPodPlay";
+import { useDianaPodStore } from "@/stores/useDianaPodStore";
 import type { Deck } from "@/protocol/deck";
 import type { EngineKind } from "@/types/server";
 
@@ -24,6 +26,26 @@ export default function Play() {
   const multiplayerStarted = useRef(false);
   const gameWasActive = useRef(false);
   const [pendingAiStart, setPendingAiStart] = useState<PendingAiStart | null>(null);
+  const setDianaActive = useDianaPodStore((s) => s.setActive);
+
+  const launchDianaPod = async () => {
+    setDianaActive(true);
+    try {
+      // The real seat specs come from the deck-lab; here we hand the store an
+      // empty scaffold so the UI can activate immediately. The store will be
+      // populated as the node emits seat_update messages over the relay.
+      const seats: DianaSeatSpec[] = [
+        { seatController: "human", deck: emptyPlaceholderDeck(), commanderName: null },
+        { seatController: "remote-strategist", deck: emptyPlaceholderDeck(), commanderName: null },
+        { seatController: "enhanced-forge", deck: emptyPlaceholderDeck(), commanderName: null },
+        { seatController: "enhanced-forge", deck: emptyPlaceholderDeck(), commanderName: null },
+      ];
+      await startDianaPod(seats);
+    } catch (err) {
+      console.warn("[Play] Diana's pod failed to launch:", err);
+      setDianaActive(false);
+    }
+  };
 
   const routeState = location.state;
   const mpState = useMemo(
@@ -118,6 +140,15 @@ export default function Play() {
         className="pointer-events-none absolute inset-0 size-full select-none object-cover opacity-50 blur-sm 2xl:blur-md [@media(min-width:1920px)]:blur-lg [@media(min-width:2560px)]:blur-xl"
       />
       <div className="relative h-full">
+        <div className="absolute right-6 top-6 z-10">
+          <button
+            type="button"
+            className="rounded-lg bg-purple-700 px-4 py-2 text-sm font-semibold text-white shadow hover:bg-purple-600"
+            onClick={() => launchDianaPod()}
+          >
+            Play Diana&rsquo;s Pod
+          </button>
+        </div>
         <DeckVsSelector
           onStart={(playerDeck, opponentDeck, formatId, commanderName) => {
             if (getPlatform().type === "web") {
@@ -149,4 +180,18 @@ export default function Play() {
       )}
     </div>
   );
+}
+
+function emptyPlaceholderDeck(): Deck {
+  return {
+    name: "",
+    mainboard: [],
+    sideboard: [],
+    commanders: [],
+    planes: [],
+    schemes: [],
+    conspiracies: [],
+    dungeons: [],
+    variants: [],
+  } as unknown as Deck;
 }

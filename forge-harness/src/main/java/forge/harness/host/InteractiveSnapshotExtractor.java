@@ -109,9 +109,29 @@ public final class InteractiveSnapshotExtractor {
         out.put("isHuman", index == viewer);
         out.put("life", player.getLife());
         out.put("poison", player.getPoisonCounters());
-        out.put("hand", richCards(game, player.getCardsIn(ZoneType.Hand), index, "hand", true));
+        // Per-seat hidden-information contract: opponent hands and face-down
+        // exile entries are stripped of identity. Counts are always truthful
+        // so clients and AIs can still reason about hand size.
+        final boolean isViewer = index == viewer;
+        final List<Card> hand = new ArrayList<>();
+        for (final Card c : player.getCardsIn(ZoneType.Hand)) hand.add(c);
+        out.put("handCount", hand.size());
+        out.put("hand", isViewer
+                ? richCards(game, hand, index, "hand", true)
+                : Collections.<CardDto>emptyList());
         out.put("graveyard", richCards(game, player.getCardsIn(ZoneType.Graveyard), index, "graveyard", false));
-        out.put("exile", richCards(game, player.getCardsIn(ZoneType.Exile), index, "exile", false));
+        // Face-down exile is hidden across the table; count it but don't leak identity.
+        final List<Card> visibleExile = new ArrayList<>();
+        int hiddenExile = 0;
+        for (final Card c : player.getCardsIn(ZoneType.Exile)) {
+            if (!isViewer && c.isFaceDown()) {
+                hiddenExile++;
+            } else {
+                visibleExile.add(c);
+            }
+        }
+        out.put("hiddenExileCount", hiddenExile);
+        out.put("exile", richCards(game, visibleExile, index, "exile", false));
         // Drop engine-internal effect objects (e.g. the "Commander Effect"
         // DetachedCardEffect that hosts command-zone statics) — they are
         // immutable EFFECT pieces, not real cards, and the client can't
